@@ -661,6 +661,18 @@ wheels = [
 ]
 
 [[package]]
+name = "mplcursors"
+version = "0.7"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "matplotlib" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7c/4b/777032b40e5e41cd0c8dc1b4a9d4d760aacbb6f0aaec0bb8b5889bc88945/mplcursors-0.7.tar.gz", hash = "sha256:a4dda539931ff961498f98bd35386bf345954c6235849eb8981728d479b099a9", size = 88940, upload-time = "2025-09-02T09:14:59.385Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/19/e6/35e28d41f24c8ad071385709a7cbb983344387a92900e7b8a9b70b5e5599/mplcursors-0.7-py3-none-any.whl", hash = "sha256:140102df515e275f4df6c80c6dde4d22188c5fc30f38133444fa799a4716bd3f", size = 20556, upload-time = "2025-09-02T09:14:57.772Z" },
+]
+
+[[package]]
 name = "mt5-ml-algotrading-v3"
 version = "0.1.0"
 source = { virtual = "." }
@@ -668,6 +680,7 @@ dependencies = [
     { name = "hmmlearn" },
     { name = "matplotlib" },
     { name = "metatrader5" },
+    { name = "mplcursors" },
     { name = "optuna" },
     { name = "optuna-integration", extra = ["xgboost"] },
     { name = "pandas" },
@@ -681,6 +694,7 @@ requires-dist = [
     { name = "hmmlearn", specifier = ">=0.3.3" },
     { name = "matplotlib", specifier = ">=3.10.8" },
     { name = "metatrader5", specifier = ">=5.0.5430" },
+    { name = "mplcursors", specifier = ">=0.7" },
     { name = "optuna", specifier = ">=4.6.0" },
     { name = "optuna-integration", extras = ["xgboost"], specifier = ">=4.6.0" },
     { name = "pandas", specifier = ">=2.3.3" },

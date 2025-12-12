@@ -88,7 +88,10 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     oos_acc = accuracy_score(y_test, test_pred)
     # используем метод print_results для красивого вывода результатов теста и live сигнала
     trainer.print_results(X_test, y_test, live_row_fresh, signal['probs_raw'], features, symbol)
-    plot_results(df_hmm, y_test, test_pred, symbol)
+    # ✅ Передаём индекс разделения Test в график!
+    train_size = len(df_hmm) - len(y_test)  # Кол-во Train строк
+    plot_results(df_hmm, y_test, test_pred, symbol,
+                 full_df=df_hmm, train_end_idx=train_size)
     # Создаем pipeline объект
     pipeline = FinancialMLPipeline(trainer, hmm_manager, features, symbol)
 

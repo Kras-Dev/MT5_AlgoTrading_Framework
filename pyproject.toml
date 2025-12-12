@@ -8,6 +8,7 @@ dependencies = [
     "hmmlearn>=0.3.3",
     "matplotlib>=3.10.8",
     "metatrader5>=5.0.5430",
+    "mplcursors>=0.7",
     "optuna>=4.6.0",
     "optuna-integration[xgboost]>=4.6.0",
     "pandas>=2.3.3",

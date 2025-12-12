@@ -7,6 +7,7 @@ import pandas as pd
 from feature_generation.feature_engineering import FeatureEngineer
 
 from mt5_connector.data_loader import DataLoader
+from utils.config_manager import load_config
 
 
 class LivePredictor:
@@ -40,6 +41,7 @@ class LivePredictor:
         """Загружает ТОЛЬКО нужное для предсказания"""
         model_path = f"optuna_models/trained_{symbol}_v1.pkl"
         if not Path(model_path).exists():
+            print("[LivePredictor]: not Path(model_path).exists()", not Path(model_path).exists())
             return None
 
         data = joblib.load(model_path)
@@ -51,26 +53,49 @@ class LivePredictor:
 
     def fast_live_predict(self, symbol: str, timeframe: int, count: int = 40):
         """⚡ МГНОВЕННЫЙ прогноз"""
+
         model_data = LivePredictor.load_model(symbol)
         if not model_data:
+            print("❌ Нет модели")
             return None
 
-        # Генерируем фичи
-        loader = DataLoader()
-        df_raw = loader.load_mt5_data(symbol, timeframe, count)
-        engineer = FeatureEngineer()
-        df_features = engineer.generate_features(df_raw)
+        try:
+            # 1. Загружаем свежие данные MT5
+            loader = DataLoader()
+            df_raw = loader.load_mt5_data(symbol, timeframe, count)
+            if df_raw is None or len(df_raw) < 20:
+                print("❌ Нет данных MT5")
+                return None
 
-        # БЕРЁМ ТОЧНО те же фичи что при обучении!
-        live_row = df_features[model_data['features']].iloc[-1]
+            # 2. Генерируем фичи
+            engineer = FeatureEngineer()
+            df_features = engineer.generate_features(df_raw)
+            if len(df_features) == 0:
+                print("❌ Ошибка генерации фич")
+                return None
 
-        # Предсказание (упрощённо)
-        pred = np.argmax([model.predict(live_row) for model in model_data['models']])
-        confidence = 0.65  # Упрощённо
+            # 3. БЕРЁМ ТОЧНО те же фичи!
+            required_features = model_data['feature_names']
+            live_row = df_features[required_features].iloc[-1:][0]  # Последняя строка
 
-        return {
-            'signal': '🟢 BUY' if pred == 1 else '🔴 SELL',
-            'confidence': confidence,
-            'position': pred,
-            'oos_accuracy': model_data['oos_accuracy']
-        }
+            # 4. Предсказание
+            predictions = []
+            for model in model_data['ensemble_models']:
+                pred_proba = model.predict_proba(live_row.values.reshape(1, -1))[0]
+                predictions.append(pred_proba)
+
+            # 5. Ансамбль (голосование)
+            avg_proba = np.mean(predictions, axis=0)
+            pred = np.argmax(avg_proba)
+            confidence = np.max(avg_proba)
+
+            return {
+                'signal': '🟢 BUY' if pred == 1 else '🔴 SELL',
+                'confidence': confidence,
+                'position': int(pred),
+                'oos_accuracy': model_data['oos_accuracy']
+            }
+
+        except Exception as e:
+            print(f"💥 Ошибка предсказания: {e}")
+            return None
