@@ -78,6 +78,7 @@ class ModelTrainer:
             self.models.append(model)
 
         self.feature_importance = np.mean([m.feature_importances_ for m in self.models], axis=0)
+        self.oos_accuracy = float(np.mean(cv_scores))
         return {'cv_mean': np.mean(cv_scores), 'cv_std': np.std(cv_scores)}
 
     def predict(self, X: pd.DataFrame, features: List[str]) -> tuple:

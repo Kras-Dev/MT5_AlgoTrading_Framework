@@ -1,3 +1,4 @@
+import joblib
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import RobustScaler
@@ -9,7 +10,7 @@ class HMMManager:
 
     def __init__(self, n_states: int = 3):
         self.n_states = n_states
-        self.model = None
+        self.hmm_model = None
         self.scaler = None
 
     def fit_and_transform(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -21,12 +22,12 @@ class HMMManager:
         self.scaler = RobustScaler()
         X_scaled = self.scaler.fit_transform(features_hmm)
 
-        self.model = hmm.GaussianHMM(n_components=self.n_states,
+        self.hmm_model = hmm.GaussianHMM(n_components=self.n_states,
                                      covariance_type="diag", n_iter=100, random_state=42)
-        self.model.fit(X_scaled)
+        self.hmm_model.fit(X_scaled)
 
-        hidden_states = self.model.predict(X_scaled)
-        probs = self.model.predict_proba(X_scaled)
+        hidden_states = self.hmm_model.predict(X_scaled)
+        probs = self.hmm_model.predict_proba(X_scaled)
 
         df.loc[features_hmm.index, 'hmm_state'] = hidden_states
         for i in range(self.n_states):
@@ -43,9 +44,45 @@ class HMMManager:
             'volatility': [current_range / prev_close * 100]
         })
         X_scaled = self.scaler.transform(live_data)
-        probs = self.model.predict_proba(X_scaled).flatten()
+        probs = self.hmm_model.predict_proba(X_scaled).flatten()
 
         live_row_df['hmm_state'] = np.argmax(probs)
         for i in range(self.n_states):
             live_row_df[f'hmm_prob_state_{i}'] = probs[i]
         return live_row_df
+
+    def transform(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Transform для батча (live данные из MT5)."""
+        if self.hmm_model is None or self.scaler is None:
+            raise ValueError("[HMMManager] HMM или scaler не загружены. Вызовите load() или fit_and_transform()")
+        features_hmm = pd.DataFrame()
+        features_hmm['return'] = df['close'].pct_change() * 100
+        features_hmm['volatility'] = df['range'] / df['close'].shift(1) * 100
+        features_hmm = features_hmm.dropna()
+
+        X_scaled = self.scaler.transform(features_hmm)
+        hidden_states = self.hmm_model.predict(X_scaled)
+        probs = self.hmm_model.predict_proba(X_scaled)
+
+        df.loc[features_hmm.index, 'hmm_state'] = hidden_states
+        for i in range(self.n_states):
+            df[f'hmm_prob_state_{i}'] = np.nan
+            df.loc[features_hmm.index, f'hmm_prob_state_{i}'] = probs[:, i]
+        return df
+
+    def save(self, path: str):
+        joblib.dump({
+            "model": self.hmm_model,
+            "scaler": self.scaler,
+            "n_states": self.n_states
+        }, path)
+        print(f"[HMMManager] 💾 HMM сохранён: {path}")
+
+    @staticmethod
+    def load(path: str) -> "HMMManager":
+        data = joblib.load(path)
+        mgr = HMMManager(data["n_states"])
+        mgr.hmm_model = data["model"]
+        mgr.scaler = data["scaler"]
+        print(f"[HMMManager] ✅ HMM загружен: {path}")
+        return mgr

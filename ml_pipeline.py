@@ -42,6 +42,8 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     print("Обучение HMM и добавление признаков режимов рынка...")
     hmm_manager = HMMManager(config['n_hmm_states'])
     df_hmm = hmm_manager.fit_and_transform(df_target)
+    hmm_path = f"optuna_models/hmm_{symbol}_v1.pkl"
+    hmm_manager.save(hmm_path)
 
     # 5. Features
     exclude_cols = ['target', 'time', 'open', 'high', 'low', 'close', 'tick_volume']
@@ -65,8 +67,9 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     print("Обучение финального ансамбля на Train+Validation данных...")
     # Сохраняем модель ПОСЛЕ Optuna
     model_path = f"optuna_models/trained_{symbol}_v1.pkl"
+
     trainer.save_models_only(model_path, features, trainer.oos_accuracy)
-    print(f"💾 Модель сохранена: {model_path} (OOS: {metrics['cv_mean']:.1%})")
+    print(f"💾 Модель сохранена: {model_path} (OOS: {trainer.oos_accuracy:.1%})")
 
 
     # 7. ЧИСТЫЙ OOS тест

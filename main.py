@@ -1,6 +1,7 @@
 import os
 
 import MetaTrader5 as mt5
+import joblib
 
 from ml_pipeline import run_pipeline
 from signal_generation.live_predictor import LivePredictor
@@ -15,19 +16,16 @@ if __name__ == "__main__":
 
     os.makedirs("optuna_models", exist_ok=True)
 
-    model_data = LivePredictor.load_model(SYMBOL)
-    if model_data and model_data['oos_accuracy'] > 0.1:  # >10%
-        print(f"✅ {SYMBOL}: OOS {model_data['oos_accuracy']:.1%}")
-        signal = LivePredictor.fast_live_predict(SYMBOL, TIMEFRAME, BACK)
+    # data = joblib.load("optuna_models/hmm_EURUSDrfd_v1.pkl")
+    # print("HMM keys:", data.keys())
+    # 1. Пытаемся сделать быстрый прогноз
+    signal = LivePredictor.fast_live_predict(SYMBOL, TIMEFRAME, BACK)
 
-        # ✅ ПРОВЕРКА signal!
-        if signal:
-            print(f"🟢 LIVE: {signal['signal']} ({signal['confidence']:.1%})")
-        else:
-            print("❌ fast_live_predict вернул None → Переобучение!")
-            pipeline, signal = run_pipeline(SYMBOL, TIMEFRAME, LOOKBACK)
-    else:
-        print("🔄 Нет валидной модели → Полное обучение")
+    # 2. Если не получилось — полное обучение
+    if signal is None:
+        print("🔄 Мгновенный прогноз невозможен → полное обучение")
         pipeline, signal = run_pipeline(SYMBOL, TIMEFRAME, LOOKBACK)
-
+    else:
+        print(f"🟢 LIVE: {signal['signal']} ({signal['confidence']:.1%}) "
+              f"на {signal['time']} | close={signal['close']:.5f} | OOS={signal['oos_accuracy']:.1%}")
 
