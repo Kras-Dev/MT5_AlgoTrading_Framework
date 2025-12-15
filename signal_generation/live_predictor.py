@@ -4,9 +4,9 @@ import joblib
 import numpy as np
 import pandas as pd
 
+from clastering.market_regime_clustering import MarketRegimeClustering
 from feature_generation.feature_engineering import FeatureEngineer
 from hmm_modeling.hmm_model import HMMManager
-from mt5_connector.data_loader import DataLoader
 
 
 class LivePredictor:
@@ -47,7 +47,7 @@ class LivePredictor:
     def load_model(symbol: str):
         """Загружает сохранённый ансамбль и метаданные."""
         model_path = f"optuna_models/trained_{symbol}_v1.pkl"
-        print(f"[LivePredictor] Пытаемся загрузить: {model_path}")
+        # print(f"[LivePredictor] Пытаемся загрузить: {model_path}")
 
         if not Path(model_path).exists():
             print("[LivePredictor] ❌ Файл не найден")
@@ -68,20 +68,32 @@ class LivePredictor:
             print("[LivePredictor] OOS <= 0, считаем модель невалидной")
             return None
 
-        print("[LivePredictor] ✅ Модель валидна, OOS =", oos)
+        # print("[LivePredictor] ✅ Модель валидна, OOS =", oos)
+
+            # пробуем подгрузить модель режимов
+        regime_path = f"optuna_models/regime_{symbol}_v1.pkl"
+        regime_model = None
+        if Path(regime_path).exists():
+            try:
+                regime_model = MarketRegimeClustering.load(regime_path)
+            except Exception as e:
+                print(f"[LivePredictor] Не удалось загрузить regime-модель: {e}")
 
         return {
             "models": data["ensemble_models"],
             "features": data["feature_names"],
             "oos_accuracy": oos,
+            "regime_model": regime_model,
         }
 
     @staticmethod
-    def fast_live_predict(symbol: str, timeframe: int, count: int = 40):
+    def fast_live_predict(symbol: str, df: pd.DataFrame, regime_model=None):
         model_data = LivePredictor.load_model(symbol)
         if not model_data:
             print("❌ Нет валидной модели")
             return None
+
+        regime_model = model_data.get("regime_model")
 
         hmm_path = f"optuna_models/hmm_{symbol}_v1.pkl"
         if not Path(hmm_path).exists():
@@ -89,8 +101,7 @@ class LivePredictor:
             return None
 
         try:
-            loader = DataLoader()
-            df_raw = loader.load_mt5_data(symbol, timeframe, count)
+            df_raw = df
             if df_raw is None or len(df_raw) < 20:
                 print("❌ Нет данных MT5")
                 return None
@@ -122,17 +133,33 @@ class LivePredictor:
             avg_proba = np.mean(predictions, axis=0)
             pred = int(np.argmax(avg_proba))
             confidence = float(np.max(avg_proba))
+
+            growth_prob = float(avg_proba[1])
             # ДОБАВЛЯЕМ time и close ИЗ df_hmm
             last_time = df_hmm['time'].iloc[-1]
             last_close = df_hmm['close'].iloc[-1]
+
+            # --- КЛАСТЕРНЫЙ ФИЛЬТР ---
+            cluster = None
+            if regime_model is not None:
+                df_for_cluster = df_hmm.copy()
+                df_for_cluster = df_for_cluster.replace([np.inf, -np.inf], np.nan).ffill().bfill()
+                cluster = int(regime_model.predict_clusters(df_for_cluster.tail(1))[0])
+
+                if pred == 1 and cluster not in regime_model.top_long_clusters:
+                    return None
+                if pred == 0 and cluster in regime_model.top_long_clusters:
+                    return None
 
             return {
                 'time': last_time,
                 'close': last_close,
                 'signal': '🟢 BUY' if pred == 1 else '🔴 SELL',
                 'confidence': confidence,
+                'growth_prob': growth_prob,
                 'position': pred,
                 'oos_accuracy': model_data['oos_accuracy'],
+                'cluster': cluster
             }
 
         except Exception as e:

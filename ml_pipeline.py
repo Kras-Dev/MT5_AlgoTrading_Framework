@@ -1,6 +1,8 @@
+import numpy as np
 import optuna
+import pandas as pd
 
-from mt5_connector.data_loader import DataLoader
+from clastering.market_regime_clustering import MarketRegimeClustering
 from feature_generation.feature_engineering import FeatureEngineer
 from sklearn.metrics import accuracy_score
 from feature_generation.target_variable import TargetCreator
@@ -12,7 +14,7 @@ from utils.config_manager import load_config
 from utils.visualization import plot_results
 
 
-def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['FinancialMLPipeline', Dict]:
+def run_pipeline(symbol: str,  df_train: pd.DataFrame, df_live: pd.DataFrame) -> Tuple['FinancialMLPipeline', Dict]:
     """
     Запуск пайплайна для ОДНОГО символа
 
@@ -22,14 +24,9 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
 
     # 1. Данные
     print(f"Загрузка и подготовка данных для {symbol}...")
-    loader = DataLoader()
-    df_raw = loader.load_mt5_data(symbol, timeframe, lookback_bars)
+    df_raw = df_train
     print("\nПоследняя запись (tail(1)):")  # <-- Добавить здесь
     print(df_raw.tail(1))
-    #СОХРАНЯЕМ ПОСЛЕДНЮЮ СТРОКУ ОТДЕЛЬНО!
-    last_raw_row = df_raw.iloc[-1].copy()
-    print(f"🔍 Сохранена последняя сырая: {last_raw_row['time']}")
-
     # 2. 25+ фич
     engineer = FeatureEngineer()
     df_features = engineer.generate_features(df_raw)
@@ -45,10 +42,35 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     hmm_path = f"optuna_models/hmm_{symbol}_v1.pkl"
     hmm_manager.save(hmm_path)
 
-    # 5. Features
+    # 5. Кластеризация режимов рынка
+    print("Обучение кластеризации режимов...")
     exclude_cols = ['target', 'time', 'open', 'high', 'low', 'close', 'tick_volume']
-    features = [col for col in df_hmm.columns if col not in exclude_cols]
+    rc = MarketRegimeClustering(n_clusters=4, exclude_cols=exclude_cols)
 
+    # Чистим данные ТОЛЬКО для кластеризации
+    df_hmm_copy = df_hmm.copy()
+    df_hmm_copy = df_hmm_copy.replace([np.inf, -np.inf], np.nan)
+    df_hmm_copy = df_hmm_copy.dropna().copy().reset_index(drop=True)
+
+    rc.fit(df_hmm_copy)
+    df_hmm_copy = rc.transform(df_hmm_copy)  # добавляет 'cluster'
+    stats = rc.compute_cluster_stats(df_hmm_copy)
+    print("📊 Режимы рынка:")
+    print(stats)
+
+    # 🔥 ЗАМЕНИТЬ ЭТИ 4 СТРОКИ:
+    # 1️⃣ TOP — максимальная доходность (long)
+    top_long = stats.nlargest(2, 'winrate_long').index.tolist()
+    bottom_long = stats.nsmallest(2, 'winrate_long').index.tolist()
+
+    rc.top_long_clusters = top_long
+    rc.bottom_long_clusters = bottom_long
+    print(f"🔧 FIXED clusters: TOP={top_long} (winrate), BOTTOM={bottom_long} (loss)")
+
+    rc.save(f"optuna_models/regime_{symbol}_v1.pkl")
+
+    # 6. Features
+    features = [col for col in df_hmm.columns if col not in exclude_cols]
     print(f"✅ {len(features)} фич из df.columns")
     #РАЗДЕЛЯЕМ ДАННЫЕ ДО обучения!
     train_size = int(len(df_hmm) * 0.8)
@@ -60,7 +82,7 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
 
     print(f"✅ Train: {len(X_train)} | Test: {len(X_test)} ")
 
-    # 6. Обучение ТОЛЬКО на TRAIN
+    # 7. Обучение ТОЛЬКО на TRAIN
     print("\nЗапуск Optuna HPO...")
     trainer = ModelTrainer(config['n_trials'], config['n_ensemble'], config['n_jobs'])
     metrics = trainer.train(X_train, y_train, features)
@@ -72,19 +94,19 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     print(f"💾 Модель сохранена: {model_path} (OOS: {trainer.oos_accuracy:.1%})")
 
 
-    # 7. ЧИСТЫЙ OOS тест
+    # 8. ЧИСТЫЙ OOS тест
     print("Оценка на OOS Test наборе...")
     test_pred, _ = trainer.predict(X_test, features)
 
     # --- ПОДГОТОВКА LIVE ДАННЫХ
-    df_raw_live = loader.load_mt5_data(symbol, timeframe, 40)
+    df_raw_live = df_live
     #Генерируем признаки (FeatureEngineer обрабатывает последние бары)
     df_features_live = engineer.generate_features(df_raw_live)
     # Отделяем ТОЛЬКО последнюю строку из НОВОГО, СВЕЖЕГО DF
     live_row_fresh = df_features_live.iloc[-1]
     prev_close_for_live = df_features_live['close'].iloc[-2]
 
-    # 8. Live сигнал (используем обученную модель и ЕДИНСТВЕННЫЙ live_row)
+    # 9. Live сигнал (используем обученную модель и ЕДИНСТВЕННЫЙ live_row)
     predictor = LivePredictor(trainer, hmm_manager, features)
     signal = predictor.predict_live_row(live_row_fresh, prev_close_for_live)
 
@@ -93,8 +115,8 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
     trainer.print_results(X_test, y_test, live_row_fresh, signal['probs_raw'], features, symbol)
     # ✅ Передаём индекс разделения Test в график!
     train_size = len(df_hmm) - len(y_test)  # Кол-во Train строк
-    plot_results(df_hmm, y_test, test_pred, symbol,
-                 full_df=df_hmm, train_end_idx=train_size)
+    # plot_results(df_hmm, y_test, test_pred, symbol,
+    #              full_df=df_hmm, train_end_idx=train_size)
     # Создаем pipeline объект
     pipeline = FinancialMLPipeline(trainer, hmm_manager, features, symbol)
 
@@ -103,7 +125,6 @@ def run_pipeline(symbol: str, timeframe: int, lookback_bars: int) -> Tuple['Fina
 
     print(f"📊 {symbol}: CV {metrics['cv_mean']:.3f} | ЧИСТЫЙ OOS {oos_acc:.3f}")
 
-    # Формат для твоего цикла
     return pipeline, {
         'signal': signal['signal'],
         'confidence': signal['confidence'],
