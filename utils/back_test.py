@@ -1,141 +1,184 @@
-from typing import Dict
+import json
+import optuna
 import numpy as np
 import pandas as pd
 from pathlib import Path
+from typing import Dict, Any
+from functools import lru_cache
 
-from hmm_modeling.hmm_model import HMMManager
 from signal_generation.live_predictor import LivePredictor
+from hmm_modeling.hmm_model import HMMManager
 from clastering.market_regime_clustering import MarketRegimeClustering
 
 
-def backtest_historical_predictions(
-        symbol: str,
-        df_test: pd.DataFrame,
-        back_bars: int = 40,
-        max_predictions: int = None
-) -> Dict[str, any]:
-    print(f"🧪 Бэктест на {len(df_test)} барах, окно={back_bars}")
-
-    # Максимум возможных
-    max_possible = len(df_test) - back_bars - 1
-    if max_predictions is None:
-        max_predictions = max_possible
-    else:
-        max_predictions = min(max_predictions, max_possible)
-
-    if max_predictions <= 0:
-        return {"error": "Недостаточно данных"}
-
-    print(f"📊 Максимум прогнозов: {max_predictions}")
-
-    # Модели ОДИН РАЗ
+@lru_cache(maxsize=100)
+def cached_model_load(symbol: str):
+    """🔥 КЭШ МОДЕЛЕЙ - 1 загрузка!"""
     model_data = LivePredictor.load_model(symbol)
-    if not model_data:
-        print(f"❌ Для бэктеста {symbol} нужна обученная модель!")
-        return {"error": "Модель не найдена, сначала запусти обучение"}
-
     hmm_path = f"optuna_models/hmm_{symbol}_v1.pkl"
-    if not Path(hmm_path).exists():
-        return {"error": f"HMM не найден: {hmm_path}"}
-
-    hmm_manager = HMMManager.load(hmm_path)
-
     regime_path = f"optuna_models/regime_{symbol}_v1.pkl"
-    regime_model = None
-    if Path(regime_path).exists():
-        regime_model = MarketRegimeClustering.load(regime_path)
+
+    hmm_manager = HMMManager.load(hmm_path) if Path(hmm_path).exists() else None
+    regime_model = MarketRegimeClustering.load(regime_path) if Path(regime_path).exists() else None
+
+    return model_data, hmm_manager, regime_model
+
+
+def backtest_historical_predictions_fast(
+    symbol: str,
+    df_test: pd.DataFrame,
+    back_bars: int = 80,
+    max_predictions: int = 80,
+    buy_threshold: float = 0.55,
+    sell_threshold: float = 0.45,
+) -> Dict[str, Any]:
+    model_data, _, regime_model = cached_model_load(symbol)
+    if not model_data or not regime_model:
+        return {"error": "Модели не найдены"}
 
     historical_signals = []
 
     def trade_return(position: int, entry: float, exit_price: float) -> float:
-        if position == 1:  # BUY
-            return (exit_price - entry) / entry * 100
-        return (entry - exit_price) / entry * 100  # SELL
+        return (exit_price - entry) / entry * 100 if position == 1 else (entry - exit_price) / entry * 100
 
-    # 🔥 ВСЕ прогнозы
+    max_possible = len(df_test) - back_bars - 1
+    max_predictions = min(max_predictions, max_possible)
+
     for i in range(max_predictions):
         predict_idx = back_bars + i
         if predict_idx + 1 >= len(df_test):
             break
 
-        window_start = max(0, predict_idx - back_bars)
-        df_window = df_test.iloc[window_start:predict_idx].copy()
+        df_window = df_test.iloc[predict_idx-back_bars:predict_idx]
 
         signal = LivePredictor.fast_live_predict(symbol, df_window, regime_model=regime_model)
+        if not signal:
+            continue
 
-        if signal and regime_model:
-            cluster = signal.get('cluster', -1)
-            pred_prob_growth = signal.get('growth_prob', 0.5)
-            oos_acc = signal.get('oos_accuracy', 0.65)
+        prob = signal.get("growth_prob", 0.5)
 
-            # 🔥 ФИНАЛЬНЫЕ ПОРОГИ
-            buy_threshold = 0.50 if oos_acc > 0.73 else 0.52 if oos_acc > 0.70 else 0.50
+        if prob > buy_threshold:
+            position = 1
+            sig_text = "BUY"
+        elif prob < sell_threshold:
+            position = 0
+            sig_text = "SELL"
+        else:
+            continue
 
-            top_clusters = regime_model.top_long_clusters
-            bottom_clusters = regime_model.bottom_long_clusters
+        entry = df_test.iloc[predict_idx]["close"]
+        exit_ = df_test.iloc[predict_idx + 1]["close"]
+        ret = trade_return(position, entry, exit_)
 
-            if cluster in top_clusters and pred_prob_growth > buy_threshold:
-                signal['position'] = 1
-            elif cluster in bottom_clusters:
-                signal['position'] = 0
-            else:
-                signal = None
+        historical_signals.append({
+            "position": position,
+            "signal": sig_text,
+            "predicted_time": df_test.iloc[predict_idx]["time"],
+            "return_pct": ret,
+            "correct": ret > 0,
+        })
 
-            if signal:
-                signal['signal'] = '🟢 BUY' if signal['position'] == 1 else '🔴 SELL'
+    if not historical_signals:
+        return {"error": "Нет сигналов"}
 
-            print(
-                f"🔍 DEBUG cluster={cluster} pred={pred_prob_growth:.1f} thresh={buy_threshold:.2f} → {signal['signal'] if signal else 'SKIP'}")
-        if signal:
-            entry_price = df_test.iloc[predict_idx]['close']
-            exit_price = df_test.iloc[predict_idx + 1]['close']
-            predicted_time = df_test.iloc[predict_idx]['time']
-
-            # ✅ 1. СНАЧАЛА считаем
-            return_pct = trade_return(signal['position'], entry_price, exit_price)
-            is_correct = return_pct > 0
-
-            # ✅ 2. ПОТОМ обновляем
-            signal.update({
-                'predicted_time': predicted_time,
-                'entry_price': entry_price,
-                'exit_price': exit_price,
-                'return_pct': return_pct,
-                'correct': is_correct
-            })
-            historical_signals.append(signal)
-
-    # 🔥 СТАТИСТИКА ПОСЛЕ ВСЕХ прогнозов
-    n_signals = len(historical_signals)
-    if n_signals == 0:
-        return {"error": "Нет прогнозов"}
-
-    profitable = [s for s in historical_signals if s['return_pct'] > 0]
-
-    # 👇 ДОБАВЛЯЕМ статистику по кластерам
-    cluster_stats = {}
-    if regime_model:
-        for signal in historical_signals:
-            cluster = signal.get('cluster', 'unknown')
-            cluster_stats[cluster] = cluster_stats.get(cluster, {'n': 0, 'pnl': 0, 'wins': 0})
-            cluster_stats[cluster]['n'] += 1
-            cluster_stats[cluster]['pnl'] += signal['return_pct']
-            if signal['return_pct'] > 0:
-                cluster_stats[cluster]['wins'] += 1
+    n = len(historical_signals)
+    profitable = [s for s in historical_signals if s["return_pct"] > 0]
 
     return {
-        'n_predictions': n_signals,
-        'accuracy': len(profitable) / n_signals,
-        'total_pnl_pct': sum(s['return_pct'] for s in historical_signals),
-        'win_rate': len(profitable) / n_signals,
-        'avg_win': np.mean([s['return_pct'] for s in profitable]) if profitable else 0,
-        'avg_loss': np.mean([s['return_pct'] for s in historical_signals if s['return_pct'] <= 0]) or 0,
-        'buy_trades': sum(1 for s in historical_signals if s['position'] == 1),
-        'sell_trades': sum(1 for s in historical_signals if s['position'] == 0),
-        'cluster_stats': cluster_stats,  # 👈 НОВОЕ
-        'summary': {
-            'correct': len(profitable),
-            'total': n_signals
-        },
-        'signals': historical_signals
+        "n_predictions": n,
+        "accuracy": len(profitable) / n,
+        "total_pnl_pct": sum(s["return_pct"] for s in historical_signals),
+        "buy_trades": sum(1 for s in historical_signals if s["position"] == 1),
+        "sell_trades": sum(1 for s in historical_signals if s["position"] == 0),
+        "signals": historical_signals,
     }
+
+def backtest_historical_predictions_with_thresholds(symbol, df_test, back_bars, buy_threshold, sell_threshold):
+    """🔥 Обёртка для Optuna"""
+    return backtest_historical_predictions_fast(symbol, df_test, back_bars,
+                                                buy_threshold=buy_threshold,
+                                                sell_threshold=sell_threshold)
+
+
+def objective(trial: optuna.Trial, symbol: str, df_test: pd.DataFrame, back_bars: int) -> float:
+    buy_threshold = trial.suggest_float("buy_threshold", 0.50, 0.65, step=0.01)
+    sell_threshold = trial.suggest_float("sell_threshold", 0.35, 0.50, step=0.01)
+
+    res = backtest_historical_predictions_fast(
+        symbol,
+        df_test,
+        back_bars=back_bars,
+        max_predictions=80,
+        buy_threshold=buy_threshold,
+        sell_threshold=sell_threshold,
+    )
+
+    if "error" in res:
+        # нет сигналов — просто плохой трейл
+        return -100.0
+
+    n = res["n_predictions"]
+    if n < 10:
+        # слишком мало сделок — тоже считаем плохим вариантом
+        return -50.0
+
+    pnl = res["total_pnl_pct"]
+    acc = res["accuracy"]
+    balance = 1 - abs(res["buy_trades"] - res["sell_trades"]) / n
+
+    # простая метрика: прибыль * точность * баланс
+    return float(pnl) * float(acc) * float(balance)
+
+
+def optimize_thresholds(symbol: str, df_test: pd.DataFrame, back_bars: int = 80, n_trials: int = 10):
+    print(f"\n🚀 OPTUNA: {n_trials} trials, back_bars={back_bars}")
+    start_time = df_test.iloc[0]["time"]
+    end_time = df_test.iloc[-1]["time"]
+    print(f"[BACKTEST]:🕒 Период бэктеста: {start_time} → {end_time}")
+    study = optuna.create_study(direction="maximize")
+    study.optimize(lambda t: objective(t, symbol, df_test, back_bars), n_trials=n_trials)
+
+    best = study.best_params
+    best_score = study.best_value
+
+    print("\n🔥 ЛУЧШИЕ ПОРОГИ:")
+    print(f"   buy_threshold:  {best['buy_threshold']:.3f}")
+    print(f"   sell_threshold: {best['sell_threshold']:.3f}")
+    print(f"   score:          {best_score:.4f}")
+
+    final_res = backtest_historical_predictions_fast(
+        symbol,
+        df_test,
+        back_bars=back_bars,
+        max_predictions=80,
+        buy_threshold=best["buy_threshold"],
+        sell_threshold=best["sell_threshold"],
+    )
+
+    if "error" in final_res:
+        print("❌ финальный бэктест: нет сигналов, json не сохраняем")
+        return
+
+    print("\n📊 ФИНАЛЬНЫЙ БЭКТЕСТ:")
+    print(f"✅ Точность: {final_res['accuracy']:.1%}")
+    print(f"📈 PnL:      {final_res['total_pnl_pct']:.2f}%")
+    print(f"🎯 BUY: {final_res['buy_trades']} | SELL: {final_res['sell_trades']}")
+
+    cfg = {
+        symbol: {
+            "buy_threshold": float(best["buy_threshold"]),
+            "sell_threshold": float(best["sell_threshold"]),
+            "expected_pnl": float(final_res["total_pnl_pct"]),
+            "best_score": float(best_score),
+            "n_trials": n_trials,
+            "back_bars": back_bars,
+            "n_bars": len(df_test),
+            "period_start": str(start_time),
+            "period_end": str(end_time),
+        }
+    }
+
+    path = f"optuna_models/{symbol}_thresholds.json"
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+    print(f"💾 сохранено: {path}")

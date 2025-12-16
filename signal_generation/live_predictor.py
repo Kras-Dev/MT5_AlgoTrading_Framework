@@ -88,12 +88,17 @@ class LivePredictor:
 
     @staticmethod
     def fast_live_predict(symbol: str, df: pd.DataFrame, regime_model=None):
+        """
+        Универсальный LIVE-predictor:
+        возвращает prob роста, кластер, OOS, без принятия торгового решения.
+        """
         model_data = LivePredictor.load_model(symbol)
         if not model_data:
             print("❌ Нет валидной модели")
             return None
 
-        regime_model = model_data.get("regime_model")
+        if regime_model is None:
+            regime_model = model_data.get("regime_model")
 
         hmm_path = f"optuna_models/hmm_{symbol}_v1.pkl"
         if not Path(hmm_path).exists():
@@ -112,11 +117,10 @@ class LivePredictor:
                 print("❌ Ошибка генерации фич")
                 return None
 
-            # 🔥 HMM ПРИМЕНЯЕМ К БАТЧУ
             hmm_manager = HMMManager.load(hmm_path)
-            df_hmm = hmm_manager.transform(df_features)  # ← НОВЫЙ ШАГ
+            df_hmm = hmm_manager.transform(df_features)
 
-            required_features = model_data['features']
+            required_features = model_data["features"]
             missing = [f for f in required_features if f not in df_hmm.columns]
             if missing:
                 print("❌ В live нет фич:", missing)
@@ -124,44 +128,31 @@ class LivePredictor:
 
             live_row = df_hmm[required_features].iloc[-1].values.reshape(1, -1)
 
-            # Ансамбль
-            predictions = []
-            for model in model_data['models']:
-                proba = model.predict_proba(live_row)[0]
-                predictions.append(proba)
-
-            avg_proba = np.mean(predictions, axis=0)
-            pred = int(np.argmax(avg_proba))
+            # ансамблевое предсказание
+            probs = [m.predict_proba(live_row)[0] for m in model_data["models"]]
+            avg_proba = np.mean(probs, axis=0)
+            growth_prob = float(avg_proba[1])
             confidence = float(np.max(avg_proba))
 
-            growth_prob = float(avg_proba[1])
-            # ДОБАВЛЯЕМ time и close ИЗ df_hmm
-            last_time = df_hmm['time'].iloc[-1]
-            last_close = df_hmm['close'].iloc[-1]
+            last_time = df_hmm["time"].iloc[-1]
+            last_close = df_hmm["close"].iloc[-1]
 
-            # --- КЛАСТЕРНЫЙ ФИЛЬТР ---
-            cluster = None
+            # кластер (если есть модель режимов)
+            cluster = -1
             if regime_model is not None:
-                df_for_cluster = df_hmm.copy()
-                df_for_cluster = df_for_cluster.replace([np.inf, -np.inf], np.nan).ffill().bfill()
+                df_for_cluster = df_hmm.replace([np.inf, -np.inf], np.nan).ffill().bfill()
                 cluster = int(regime_model.predict_clusters(df_for_cluster.tail(1))[0])
 
-                if pred == 1 and cluster not in regime_model.top_long_clusters:
-                    return None
-                if pred == 0 and cluster in regime_model.top_long_clusters:
-                    return None
+            oos_acc = float(model_data["oos_accuracy"])
 
             return {
-                'time': last_time,
-                'close': last_close,
-                'signal': '🟢 BUY' if pred == 1 else '🔴 SELL',
-                'confidence': confidence,
-                'growth_prob': growth_prob,
-                'position': pred,
-                'oos_accuracy': model_data['oos_accuracy'],
-                'cluster': cluster
+                "time": last_time,
+                "close": last_close,
+                "growth_prob": growth_prob,
+                "confidence": confidence,
+                "oos_accuracy": oos_acc,
+                "cluster": cluster,
             }
-
         except Exception as e:
             print(f"💥 Ошибка предсказания: {e}")
             return None
