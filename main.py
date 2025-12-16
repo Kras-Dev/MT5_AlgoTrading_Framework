@@ -1,106 +1,91 @@
-import json
 import os
 from pathlib import Path
 
 import MetaTrader5 as mt5
-import pandas as pd
 
 from ml_pipeline import run_pipeline
 from mt5_connector.data_loader import DataLoader
 from signal_generation.live_predictor import LivePredictor
 from utils.back_test import backtest_historical_predictions_fast, optimize_thresholds
+from utils.model_info import print_model_info, print_thresholds_info, print_final_decision
 
-SYMBOL = "#SBER"
+SYMBOL = "#LKOH"
 TIMEFRAME = mt5.TIMEFRAME_H4
-LOOKBACK = 2000
-BACK = 40
-TEST_BARS = 10
+TRAINBARS = 2000
+BACKTESTBARS = 600
+PREDICTBARS = 20
 
-def generate_trade_decision(symbol: str, live: dict) -> dict:
-    """
-    Берёт сырое live-предсказание и config из Optuna,
-    возвращает итоговый сигнал и позицию.
-    """
-    # пороги по умолчанию
-    buy_th, sell_th = 0.55, 0.45
+def train_models(symbol: str, loader: DataLoader):
+    model_path = Path(f"optuna_models/trained_{symbol}_v1.pkl")
+    hmm_path = Path(f"optuna_models/hmm_{symbol}_v1.pkl")
+    regime_path = Path(f"optuna_models/regime_{symbol}_v1.pkl")
 
-    cfg_path = f"optuna_models/{symbol}_thresholds.json"
-    if Path(cfg_path).exists():
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            cfg = json.load(f).get(symbol, {})
-        buy_th = cfg.get("buy_threshold", buy_th)
-        sell_th = cfg.get("sell_threshold", sell_th)
+    if model_path.exists() and hmm_path.exists() and regime_path.exists():
+        print(f"[Main]: ✅ Модели для {symbol} уже есть, обучение пропускаем")
+        print_model_info(symbol)
+        return
 
-    growth_prob = live["growth_prob"]
-    oos_acc = live["oos_accuracy"]
-    cluster = live.get("cluster", -1)
+    print(f"[Main]: ⚙️ Модели для {symbol} не найдены — запускаем обучение...")
+    df_train = loader.load_mt5_data(symbol, TIMEFRAME, TRAINBARS)
+    run_pipeline(symbol, df_train)
 
-    # при желании можно добавить простой фильтр по качеству:
-    if oos_acc < 0.6:
-        return {**live, "signal": "NEUTRAL", "position": None,
-                "buy_threshold": buy_th, "sell_threshold": sell_th}
 
-    if growth_prob > buy_th:
-        signal = "🟢 BUY"
-        position = 1
-    elif growth_prob < sell_th:
-        signal = "🔴 SELL"
-        position = 0
+def backtest_and_optimize(symbol: str, loader: DataLoader):
+    thresholds_path = Path(f"optuna_models/{symbol}_thresholds.json")
+
+    if thresholds_path.exists():
+        print(f"[Main]: ✅ Пороги для {symbol} уже есть, оптимизацию пропускаем")
+        print_thresholds_info(symbol)
+        return
+
+    print(f"[Main]: ⚙️ Пороги для {symbol} не найдены — запускаем бэктест и Optuna...")
+    df_back = loader.load_mt5_data(symbol, TIMEFRAME, BACKTESTBARS)
+
+    diag = backtest_historical_predictions_fast(
+        symbol,
+        df_back,
+        back_bars=80,
+        max_predictions=80,
+        buy_threshold=0.55,
+        sell_threshold=0.45,
+    )
+
+    if "error" in diag:
+        print(f"[Main]: DIAG: ошибка бэктеста: {diag['error']}")
     else:
-        signal = "NEUTRAL"
-        position = None
+        print(f"[Main]: DIAG: {diag['n_predictions']} trades, {diag['total_pnl_pct']:.2f}% PnL")
 
-    return {
-        **live,
-        "signal": signal,
-        "position": position,
-        "buy_threshold": buy_th,
-        "sell_threshold": sell_th,
-    }
+    optimize_thresholds(symbol, df_back, back_bars=80, n_trials=5)
 
+
+def live_predict(symbol: str, loader: DataLoader):
+    df_live = loader.load_mt5_data(symbol, TIMEFRAME, PREDICTBARS)
+
+    live_raw = LivePredictor.predict_from_files(symbol, df_live)
+    if live_raw is None:
+        print("❌ Не удалось получить live‑предсказание (нет модели/HMM/данных)")
+        return
+
+    final = LivePredictor.generate_trade_decision(symbol, live_raw)
+    print_final_decision(final)
 
 def main():
     os.makedirs("optuna_models", exist_ok=True)
 
     loader = DataLoader()
-    df_raw = loader.load_mt5_data(SYMBOL, TIMEFRAME, LOOKBACK)
-    df_live = loader.load_mt5_data(SYMBOL, TIMEFRAME, BACK)
 
-    live_raw = LivePredictor.fast_live_predict(SYMBOL, df_live)
+    # 1. Если нет моделей — обучим
+    train_models(SYMBOL, loader)
 
-    if live_raw is None:
-        _, live_raw = run_pipeline(SYMBOL, df_raw, df_live)
-        # run_pipeline должен вернуть сырое предсказание в таком же формате
+    # 2. Если нет thresholds — найдём через бэктест+Optuna
+    backtest_and_optimize(SYMBOL, loader)
 
-    final = generate_trade_decision(SYMBOL, live_raw)
+    # 3. Live‑прогноз с учётом оптимизированных порогов
+    live_predict(SYMBOL, loader)
 
-    print(
-        f"🕒 {final['time']} | close={final['close']:.5f}\n"
-        f"growth_prob={final['growth_prob']:.3f}, OOS={final['oos_accuracy']:.1%}\n"
-        f"Пороги: buy={final['buy_threshold']:.3f}, sell={final['sell_threshold']:.3f}\n"
-        f"ИТОГ: {final['signal']} (position={final['position']})"
-    )
-
-
-def back_test():
-    loader = DataLoader()
-    df_test = loader.load_mt5_data(SYMBOL, TIMEFRAME, 400)
-    start_time = df_test.iloc[0]["time"]
-    end_time = df_test.iloc[-1]["time"]
-    print(f"🕒 Период бэктеста: {start_time} → {end_time}")
-    # диагностический прогон, как ты уже делал
-    test_res = backtest_historical_predictions_fast(
-        SYMBOL, df_test, back_bars=80, max_predictions=80,
-        buy_threshold=0.55, sell_threshold=0.45,
-    )
-    print("DIAG:", test_res["n_predictions"], "trades,", f"{test_res['total_pnl_pct']:.2f}% PnL")
-
-    # а потом — оптимизация
-    optimize_thresholds(SYMBOL, df_test, back_bars=80, n_trials=5)
 
 if __name__ == "__main__":
-   main()
-   back_test()
+    main()
 
 
 

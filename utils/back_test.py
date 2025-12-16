@@ -1,11 +1,10 @@
 import json
 import optuna
-import numpy as np
 import pandas as pd
 from pathlib import Path
 from typing import Dict, Any
 from functools import lru_cache
-
+from tqdm import trange
 from signal_generation.live_predictor import LivePredictor
 from hmm_modeling.hmm_model import HMMManager
 from clastering.market_regime_clustering import MarketRegimeClustering
@@ -51,7 +50,7 @@ def backtest_historical_predictions_fast(
 
         df_window = df_test.iloc[predict_idx-back_bars:predict_idx]
 
-        signal = LivePredictor.fast_live_predict(symbol, df_window, regime_model=regime_model)
+        signal = LivePredictor.predict_from_files(symbol, df_window, regime_model=regime_model)
         if not signal:
             continue
 
@@ -113,21 +112,38 @@ def objective(trial: optuna.Trial, symbol: str, df_test: pd.DataFrame, back_bars
         sell_threshold=sell_threshold,
     )
 
+    # 1) если совсем нет сигналов – сильно штрафуем
     if "error" in res:
-        # нет сигналов — просто плохой трейл
-        return -100.0
+        return -200.0
 
     n = res["n_predictions"]
-    if n < 10:
-        # слишком мало сделок — тоже считаем плохим вариантом
-        return -50.0
+    pnl = float(res["total_pnl_pct"])
+    acc = float(res["accuracy"])
+    buy_tr = res["buy_trades"]
+    sell_tr = res["sell_trades"]
 
-    pnl = res["total_pnl_pct"]
-    acc = res["accuracy"]
-    balance = 1 - abs(res["buy_trades"] - res["sell_trades"]) / n
+    # 2) слишком мало сделок – неинтересно
+    if n < 20:
+        return -150.0
 
-    # простая метрика: прибыль * точность * баланс
-    return float(pnl) * float(acc) * float(balance)
+    # 3) отрицательный PnL – сразу в минус
+    if pnl <= 0:
+        return -100.0 + pnl  # чуть различаем степень «плохости»
+
+    # 4) отсутствие одной стороны (только BUY или только SELL) – штраф
+    imbalance_penalty = 0.0
+    if buy_tr == 0 or sell_tr == 0:
+        imbalance_penalty = 20.0  # чем больше, тем сильнее прижимаем односторонние стратегии
+
+    # 5) базовый скор: ставим во главу угла PnL, чуть подмешиваем точность
+    # acc_centered > 0, только если точность выше 50 %
+    acc_centered = max(acc - 0.5, 0.0)
+    score = pnl + acc_centered * 50.0  # добавка за точность, но не доминирующая
+
+    # 6) вычитаем штраф за дисбаланс
+    score -= imbalance_penalty
+
+    return score
 
 
 def optimize_thresholds(symbol: str, df_test: pd.DataFrame, back_bars: int = 80, n_trials: int = 10):
@@ -136,7 +152,9 @@ def optimize_thresholds(symbol: str, df_test: pd.DataFrame, back_bars: int = 80,
     end_time = df_test.iloc[-1]["time"]
     print(f"[BACKTEST]:🕒 Период бэктеста: {start_time} → {end_time}")
     study = optuna.create_study(direction="maximize")
-    study.optimize(lambda t: objective(t, symbol, df_test, back_bars), n_trials=n_trials)
+    for i in trange(n_trials, desc="Optuna trials", unit="trial"):
+        study.optimize(lambda t: objective(t, symbol, df_test, back_bars),
+                       n_trials=1, catch=(Exception,), callbacks=None)
 
     best = study.best_params
     best_score = study.best_value
@@ -175,6 +193,10 @@ def optimize_thresholds(symbol: str, df_test: pd.DataFrame, back_bars: int = 80,
             "n_bars": len(df_test),
             "period_start": str(start_time),
             "period_end": str(end_time),
+            "accuracy": final_res["accuracy"],
+            "buy_trades": final_res["buy_trades"],
+            "sell_trades": final_res["sell_trades"],
+            "n_predictions": final_res["n_predictions"],
         }
     }
 

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import joblib
@@ -20,29 +21,7 @@ class LivePredictor:
         self.hmm_manager = hmm_manager
         self.features = features or []
 
-    # -------- ВАРИАНТ 1: live внутри текущего процесса --------
-    def predict_live_row(self, live_row_series: pd.Series, prev_close: float) -> dict:
-        """Прогноз по одной строке, когда trainer и HMM уже в памяти."""
-        if self.model_trainer is None or self.hmm_manager is None:
-            raise ValueError("model_trainer и hmm_manager должны быть переданы в LivePredictor")
 
-        live_row_df = live_row_series.to_frame().T.copy()
-        live_row_df = self.hmm_manager.transform_live(live_row_df, prev_close)
-
-        prediction_array, probs_array = self.model_trainer.predict(live_row_df, self.features)
-        prediction = prediction_array.item()
-        prob_buy = probs_array.item()
-        signal = "🟢 BUY" if prediction == 1 else "🔴 SELL"
-
-        return {
-            'time': live_row_df['time'].iloc[0],
-            'close': live_row_df['close'].iloc[0],
-            'signal': signal,
-            'confidence': prob_buy if prediction == 1 else 1 - prob_buy,
-            'probs_raw': probs_array,
-        }
-
-    # -------- ВАРИАНТ 2: быстрый live из сохранённой модели --------
     @staticmethod
     def load_model(symbol: str):
         """Загружает сохранённый ансамбль и метаданные."""
@@ -70,7 +49,7 @@ class LivePredictor:
 
         # print("[LivePredictor] ✅ Модель валидна, OOS =", oos)
 
-            # пробуем подгрузить модель режимов
+        # пробуем подгрузить модель режимов
         regime_path = f"optuna_models/regime_{symbol}_v1.pkl"
         regime_model = None
         if Path(regime_path).exists():
@@ -85,13 +64,13 @@ class LivePredictor:
             "oos_accuracy": oos,
             "regime_model": regime_model,
         }
-
     @staticmethod
-    def fast_live_predict(symbol: str, df: pd.DataFrame, regime_model=None):
+    def predict_from_files(symbol: str, df: pd.DataFrame, regime_model=None):
         """
-        Универсальный LIVE-predictor:
-        возвращает prob роста, кластер, OOS, без принятия торгового решения.
+        Live-прогноз из сохранённых моделей:
+        возвращает prob роста, кластер, OOS, но НЕ принимает торговое решение.
         """
+
         model_data = LivePredictor.load_model(symbol)
         if not model_data:
             print("❌ Нет валидной модели")
@@ -156,3 +135,37 @@ class LivePredictor:
         except Exception as e:
             print(f"💥 Ошибка предсказания: {e}")
             return None
+
+    @staticmethod
+    def generate_trade_decision(symbol: str, live: dict) -> dict:
+        buy_th, sell_th = 0.55, 0.45
+        cfg_path = f"optuna_models/{symbol}_thresholds.json"
+
+        if Path(cfg_path).exists():
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f).get(symbol, {})
+            buy_th = cfg.get("buy_threshold", buy_th)
+            sell_th = cfg.get("sell_threshold", sell_th)
+            expected_pnl = cfg.get("expected_pnl")
+
+        growth_prob = live["growth_prob"]
+        oos_acc = live["oos_accuracy"]
+
+        if oos_acc < 0.6:
+            signal, position = "NEUTRAL", None
+        elif growth_prob > buy_th:
+            signal, position = "🟢 BUY", 1
+        elif growth_prob < sell_th:
+            signal, position = "🔴 SELL", 0
+        else:
+            signal, position = "NEUTRAL", None
+            expected_pnl = None
+
+        return {
+            **live,
+            "signal": signal,
+            "position": position,
+            "buy_threshold": buy_th,
+            "sell_threshold": sell_th,
+            "expected_pnl": expected_pnl,
+        }

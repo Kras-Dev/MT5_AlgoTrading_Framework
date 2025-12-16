@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import xgboost as xgb
 import optuna
@@ -128,7 +129,7 @@ class ModelTrainer:
             print(f"{i:2d}. {f:<25} {imp:>6.4f}")
 
     def get_feature_importance(self, feature_names: List[str]) -> List[tuple]:
-        """ДОБАВЬ ЭТОТ МЕТОД"""
+        """"""
         if not hasattr(self, 'feature_importance') or self.feature_importance is None:
             return []
 
@@ -147,3 +148,4 @@ class ModelTrainer:
         }
         joblib.dump(data, path)
         print(f"💾 Сохранено: {path} ({os.path.getsize(path) / 1024 / 1024:.1f} MB)")
+
