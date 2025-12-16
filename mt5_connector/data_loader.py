@@ -36,7 +36,7 @@ class DataLoader:
         mt5.shutdown()
 
     @staticmethod
-    def load_mt5_data(symbol: str, timeframe: int, count: int) -> pd.DataFrame:
+    def load_mt5_data(symbol: str, timeframe: int, count: int, start_pos: int = 1) -> pd.DataFrame:
         """Загружает OHLCV данные из MetaTrader5."""
         config = get_config()
         if config is None:
@@ -46,7 +46,7 @@ class DataLoader:
             print(f"❌ Символ {symbol} не выбран")
             return None
 
-        rates = mt5.copy_rates_from_pos(symbol, timeframe, 0, count)
+        rates = mt5.copy_rates_from_pos(symbol, timeframe, start_pos, count)
 
         if rates is None or len(rates) == 0:
             print(f"❌ Нет данных для {symbol}")

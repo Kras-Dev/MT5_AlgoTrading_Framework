@@ -62,6 +62,7 @@ class FeatureEngineer:
         df['body_pct'] = df['body'] / (df['open'] + 1e-6)
         df['upper_wick'] = df['high'] - df[['open', 'close']].max(axis=1)
         df['lower_wick'] = df[['open', 'close']].min(axis=1) - df['low']
+        df['typical_price'] = (df['high'] + df['low'] + df['close'])/3
 
         # Technical Indicators
         df['rsi'] = self.compute_rsi(df['close'], 14)
@@ -82,6 +83,51 @@ class FeatureEngineer:
             abs(df['close'] - df['prev_max_high'].fillna(df['high'])),
             abs(df['close'] - df['prev_min_low'].fillna(df['low']))
         ) / (df['atr'] + 1e-6)
+
+        # --- Volume features ---
+
+        vol = df['tick_volume']  # или 'volume' если есть реальный
+
+        # 1. Относительный объём (контекст)
+        for w in [10, 20, 50]:
+            df[f'vol_mean_{w}'] = vol.rolling(w).mean()
+            df[f'vol_rel_{w}'] = vol / (df[f'vol_mean_{w}'] + 1e-6)
+            df[f'vol_zscore_{w}'] = (vol - df[f'vol_mean_{w}']) / (vol.rolling(w).std() + 1e-6)
+
+        # 2. Связка объёма и размера/эффективности бара
+        df['spread'] = df['high'] - df['low']
+        df['efficiency'] = df['body'] / (df['spread'] + 1e-6)  # 0..1, направленность
+        df['vol_per_spread'] = vol / (df['spread'] + 1e-6)
+        df['vol_per_body'] = vol / (df['body'].abs() + 1e-6)
+
+        # 4. Climax / выгорание тренда
+        df['climax_bar'] = (
+                (df['vol_zscore_50'] > 2.0) &  # аномальный объём
+                (df['efficiency'] < 0.3)  # маленькое тело, много шума
+        ).astype(int)
+
+        # 🔥 Volume confirmation (ТОП-3!)
+        df['min_vol_confirm'] = df['is_local_min'] * (df['vol_rel_20'] > 1.1)
+        df['max_vol_confirm'] = df['is_local_max'] * (df['vol_rel_20'] > 1.1)
+
+        # 🔥 ТОП-3 супер-фичи (ТОЛЬКО РАБОТАЮЩИЕ!)
+        df['min_min_confirm'] = df['is_local_min'] * df['min_vol_confirm']  # ТОП-3!
+        df['min_min_vol50'] = df['min_min_confirm'] * df['vol_rel_50']  # ТОП-3!
+        df['max_max_vol50'] = df['is_local_max'] * df['vol_rel_50']  # Новая!
+
+        # 🔥 ЯДЕРНАЯ РЕГРЕССИЯ Epanechnikov (ДО ffill!)
+        def epanechnikov_kernel(u, h=10):
+            K = 0.75 * (1 - (u / h) ** 2)
+            return np.where(np.abs(u) <= h, K, 0)
+
+        # 1. Быстрая ядерная регрессия vol_rel_20 (window=10)
+        kernel_vol = df['vol_rel_20'].rolling(21, center=True).apply(
+            lambda x: np.average(x, weights=epanechnikov_kernel(np.arange(-10, 11)))
+        )
+        df['kernel_vol_trend'] = kernel_vol.ffill().fillna(1.0)
+
+
+
 
         df = df.ffill().fillna(0)
 

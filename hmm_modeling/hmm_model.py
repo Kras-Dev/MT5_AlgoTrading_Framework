@@ -23,7 +23,7 @@ class HMMManager:
         X_scaled = self.scaler.fit_transform(features_hmm)
 
         self.hmm_model = hmm.GaussianHMM(n_components=self.n_states,
-                                     covariance_type="diag", n_iter=100, random_state=42)
+                                     covariance_type="full", n_iter=150, random_state=42)
         self.hmm_model.fit(X_scaled)
 
         hidden_states = self.hmm_model.predict(X_scaled)
@@ -84,5 +84,5 @@ class HMMManager:
         mgr = HMMManager(data["n_states"])
         mgr.hmm_model = data["model"]
         mgr.scaler = data["scaler"]
-        print(f"[HMMManager] ✅ HMM загружен: {path}")
+        #print(f"[HMMManager] ✅ HMM загружен: {path}")
         return mgr

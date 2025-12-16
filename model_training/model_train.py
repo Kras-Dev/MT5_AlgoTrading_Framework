@@ -121,14 +121,14 @@ class ModelTrainer:
         print(f"📉 Поддержка (S): {support:.5f}")
 
         # 4. Топ фич
-        print("ТОП-10 фич ENSEMBLE:")  # <-- Убрать тире и пробелы вокруг заголовка
+        print("ТОП-15 фич ENSEMBLE:")  # <-- Убрать тире и пробелы вокруг заголовка
         print("-" * 40)
         feat_imp = self.get_feature_importance(feature_names)
-        for i, (f, imp) in enumerate(feat_imp[:10], 1):
+        for i, (f, imp) in enumerate(feat_imp[:15], 1): #
             print(f"{i:2d}. {f:<25} {imp:>6.4f}")
 
     def get_feature_importance(self, feature_names: List[str]) -> List[tuple]:
-        """✅ ДОБАВЬ ЭТОТ МЕТОД"""
+        """"""
         if not hasattr(self, 'feature_importance') or self.feature_importance is None:
             return []
 
@@ -147,3 +147,4 @@ class ModelTrainer:
         }
         joblib.dump(data, path)
         print(f"💾 Сохранено: {path} ({os.path.getsize(path) / 1024 / 1024:.1f} MB)")
+
