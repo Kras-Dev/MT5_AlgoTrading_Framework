@@ -138,28 +138,40 @@ class LivePredictor:
 
     @staticmethod
     def generate_trade_decision(symbol: str, live: dict) -> dict:
-        buy_th, sell_th = 0.55, 0.45
         cfg_path = f"optuna_models/{symbol}_thresholds.json"
 
         if Path(cfg_path).exists():
             with open(cfg_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f).get(symbol, {})
-            buy_th = cfg.get("buy_threshold", buy_th)
-            sell_th = cfg.get("sell_threshold", sell_th)
-            expected_pnl = cfg.get("expected_pnl")
+            buy_th = cfg.get("buy_threshold", 0.55)
+            sell_th = cfg.get("sell_threshold", 0.45)
+            # 🔥 Optuna параметры кластеров
+            cluster_buy_adj = {int(k.split('_')[-1]): v for k, v in cfg.items() if k.startswith('buy_adj_')}
+            cluster_sell_adj = {int(k.split('_')[-1]): v for k, v in cfg.items() if k.startswith('sell_adj_')}
+        else:
+            buy_th, sell_th = 0.55, 0.45
+            cluster_buy_adj = cluster_sell_adj = {}
 
         growth_prob = live["growth_prob"]
         oos_acc = live["oos_accuracy"]
+        cluster = live.get("cluster", -1)
+
+        # 🔥 ЭФФЕКТИВНЫЕ ПОРОГИ ПО КЛАСТЕРУ (из Optuna)
+        adjust = {
+            "buy": cluster_buy_adj.get(cluster, 0),
+            "sell": cluster_sell_adj.get(cluster, 0)
+        }
+        effective_buy_th = buy_th + adjust["buy"]
+        effective_sell_th = sell_th + adjust["sell"]
 
         if oos_acc < 0.6:
             signal, position = "NEUTRAL", None
-        elif growth_prob > buy_th:
+        elif growth_prob > effective_buy_th:
             signal, position = "🟢 BUY", 1
-        elif growth_prob < sell_th:
+        elif growth_prob < effective_sell_th:
             signal, position = "🔴 SELL", 0
         else:
             signal, position = "NEUTRAL", None
-            expected_pnl = None
 
         return {
             **live,
@@ -167,5 +179,8 @@ class LivePredictor:
             "position": position,
             "buy_threshold": buy_th,
             "sell_threshold": sell_th,
-            "expected_pnl": expected_pnl,
+            "effective_buy_threshold": effective_buy_th,
+            "effective_sell_threshold": effective_sell_th,
+            "cluster_adjust": adjust,
+            "cluster": cluster,
         }

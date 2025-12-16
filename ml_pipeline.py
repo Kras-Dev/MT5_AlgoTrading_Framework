@@ -97,5 +97,9 @@ def run_pipeline(symbol: str, df_train: pd.DataFrame) -> None:
     oos_acc = accuracy_score(y_test, test_pred)
 
     print(f"📊 {symbol}: CV {metrics['cv_mean']:.3f} | ЧИСТЫЙ OOS {oos_acc:.3f}")
+    feat_imp = trainer.get_feature_importance(features)
+    print("Feature Ensimble: ")
+    for i, (f, imp) in enumerate(feat_imp, 1):  #
+        print(f"{i:2d}. {f:<25} {imp:>6.4f}")
 
 

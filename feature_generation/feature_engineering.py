@@ -100,25 +100,34 @@ class FeatureEngineer:
         df['vol_per_spread'] = vol / (df['spread'] + 1e-6)
         df['vol_per_body'] = vol / (df['body'].abs() + 1e-6)
 
-        # 3. Кластер "импульс на объёме"
-        # сильный направленный бар на повышенном объёме
-        df['impulse_up'] = (
-                (df['body'] > 0) &
-                (df['efficiency'] > 0.6) &
-                (df['vol_rel_20'] > 1.5)
-        ).astype(int)
-
-        df['impulse_down'] = (
-                (df['body'] < 0) &
-                (df['efficiency'] > 0.6) &
-                (df['vol_rel_20'] > 1.5)
-        ).astype(int)
-
         # 4. Climax / выгорание тренда
         df['climax_bar'] = (
                 (df['vol_zscore_50'] > 2.0) &  # аномальный объём
                 (df['efficiency'] < 0.3)  # маленькое тело, много шума
         ).astype(int)
+
+        # 🔥 Volume confirmation (ТОП-3!)
+        df['min_vol_confirm'] = df['is_local_min'] * (df['vol_rel_20'] > 1.1)
+        df['max_vol_confirm'] = df['is_local_max'] * (df['vol_rel_20'] > 1.1)
+
+        # 🔥 ТОП-3 супер-фичи (ТОЛЬКО РАБОТАЮЩИЕ!)
+        df['min_min_confirm'] = df['is_local_min'] * df['min_vol_confirm']  # ТОП-3!
+        df['min_min_vol50'] = df['min_min_confirm'] * df['vol_rel_50']  # ТОП-3!
+        df['max_max_vol50'] = df['is_local_max'] * df['vol_rel_50']  # Новая!
+
+        # 🔥 ЯДЕРНАЯ РЕГРЕССИЯ Epanechnikov (ДО ffill!)
+        def epanechnikov_kernel(u, h=10):
+            K = 0.75 * (1 - (u / h) ** 2)
+            return np.where(np.abs(u) <= h, K, 0)
+
+        # 1. Быстрая ядерная регрессия vol_rel_20 (window=10)
+        kernel_vol = df['vol_rel_20'].rolling(21, center=True).apply(
+            lambda x: np.average(x, weights=epanechnikov_kernel(np.arange(-10, 11)))
+        )
+        df['kernel_vol_trend'] = kernel_vol.ffill().fillna(1.0)
+
+
+
 
         df = df.ffill().fillna(0)
 

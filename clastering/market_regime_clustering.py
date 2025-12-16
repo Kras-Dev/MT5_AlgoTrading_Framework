@@ -102,6 +102,10 @@ class MarketRegimeClustering:
             winrate_long=(ret_col, winrate_long),
         ).sort_index()
 
+        # ФИКС NaN КЛАСТЕРОВ:
+        stats = stats[stats['n'] >= 10]  # Минимум 10 наблюдений!
+        stats = stats.dropna()  # Убрать NaN std_ret
+        print(f"📊 Надёжных кластеров: {len(stats)} из {self.n_clusters}")
         return stats
 
     def save(self, path: str) -> None:
